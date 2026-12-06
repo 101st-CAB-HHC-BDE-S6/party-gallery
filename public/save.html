@@ -71,7 +71,7 @@
       <div class="singles" id="singles"></div>
     </div>
     <button class="btn ghost" id="closeBtn" type="button">Back to all photos</button>
-    <p class="note">Tip: you can also press and hold the photo to save it.</p>
+    <p class="note">On iPhone: tap Save Photo, then tap <strong>Save Image</strong> in the menu that pops up — that's what puts it in your camera roll. You can also press and hold the photo itself to save it.</p>
   </div>
 </div>
 
@@ -108,7 +108,7 @@ const viewer = document.getElementById('viewer');
 const viewerImg = document.getElementById('viewerImg');
 let allPhotos = [];
 let current = null;
-let currentBlobUrl = null;
+let currentBlob = null;
 
 function kindOf(photo) {
   return (photo.name || '').startsWith('booth-') ? 'booth' : 'candid';
@@ -157,11 +157,26 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-async function savePhoto(photo, blobPromise) {
+// Hand a photo to the guest. On phones the share sheet is the only route
+// into the camera roll ("Save Image"), so prefer it; a plain download on
+// iPhone just lands in Files, which is exactly what we must avoid.
+async function deliverPhoto(blob, filename) {
+  const file = new File([blob], filename, { type: blob.type || 'image/jpeg' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    await navigator.share({ files: [file], title: 'the Hofers Christmas 2026' });
+    return;
+  }
+  downloadBlob(blob, filename);
+}
+
+async function savePhoto(photo) {
   try {
-    const blob = await (blobPromise || fetchBlob(await photoUrl(photo)));
-    downloadBlob(blob, photo.name || 'party-photo.jpg');
-  } catch {
+    const blob = (current && photo === current && currentBlob)
+      ? currentBlob
+      : await fetchBlob(await photoUrl(photo));
+    await deliverPhoto(blob, photo.name || 'party-photo.jpg');
+  } catch (err) {
+    if (err && err.name === 'AbortError') return; // guest closed the share sheet
     // Fallback: open the full photo so the guest can press-and-hold to save.
     window.open(await photoUrl(photo), '_blank');
   }
@@ -233,11 +248,16 @@ async function buildSingles(photo) {
       btn.type = 'button';
       btn.className = 'btn save';
       btn.textContent = `⬇ Save photo ${i + 1}`;
-      btn.addEventListener('click', () => {
-        c.toBlob((blob) => {
-          if (blob) downloadBlob(blob, (photo.name || 'booth.jpg').replace(/\.jpg$/i, '') + `-photo-${i + 1}.jpg`);
-        }, 'image/jpeg', 0.92);
-      });
+      const singleName = (photo.name || 'booth.jpg').replace(/\.jpg$/i, '') + `-photo-${i + 1}.jpg`;
+      c.toBlob((blob) => {
+        btn.addEventListener('click', async () => {
+          if (!blob) return;
+          try { await deliverPhoto(blob, singleName); } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            downloadBlob(blob, singleName);
+          }
+        });
+      }, 'image/jpeg', 0.92);
       fig.appendChild(thumb);
       fig.appendChild(btn);
       box.appendChild(fig);
@@ -248,10 +268,15 @@ async function buildSingles(photo) {
 
 async function openViewer(photo) {
   current = photo;
-  viewerImg.src = await photoUrl(photo);
+  currentBlob = null;
+  const url = await photoUrl(photo);
+  viewerImg.src = url;
   viewer.classList.add('open');
   viewer.scrollTop = 0;
   document.body.style.overflow = 'hidden';
+  // Pre-fetch the file now so the Save tap can open the share sheet
+  // immediately, inside the tap — iPhones reject it after a long wait.
+  fetchBlob(url).then((blob) => { if (current === photo) currentBlob = blob; }).catch(() => {});
   buildSingles(photo);
 }
 
